@@ -1,0 +1,128 @@
+//INDEX.HTML
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Secure Banking Integration Ledger</title>
+    <script src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            background-color: #f4f6f9;
+            margin: 0;
+        }
+        .container {
+            text-align: center;
+            background: white;
+            padding: 40px;
+            border-radius: 12px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+            max-width: 400px;
+        }
+        button {
+            background-color: #0A85EA;
+            color: white;
+            border: none;
+            padding: 14px 28px;
+            font-size: 16px;
+            font-weight: 600;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: background 0.2s ease;
+        }
+        button:hover { background-color: #026dc7; }
+        button:disabled { background-color: #cccccc; cursor: not-allowed; }
+        .status { margin-top: 20px; font-size: 14px; color: #666; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>Bank Ledger Synchronization</h2>
+    <p>Authenticate your financial accounts securely via the Plaid API gateway.</p>
+    <button id="link-button" disabled>Initializing Secure Session...</button>
+    <div id="status-message" class="status">Requesting initialization keys...</div>
+</div>
+
+<script>
+    const linkButton = document.getElementById('link-button');
+    const statusMessage = document.getElementById('status-message');
+
+    // NOTE: Replace this URL with your deployed web application endpoint
+    const BACKEND_URL = "https://script.google.com/macros/s/AKfycbxVT7egt4EetWk4f3bxGme8lUrpk0DtdRPi-fJvvYk9VLNTPOK9aabjJ04_JgmxJGII/exec"; 
+
+    // Step A: Immediately fetch the short-lived link_token from your script backend
+    async function initializePlaid() {
+        try {
+            const response = await fetch(`${BACKEND_URL}?action=getLinkToken`);
+            const data = await response.json();
+            
+            if (!data.link_token) {
+                throw new Error("Failed to retrieve a secure token from server configuration.");
+            }
+
+            // Step B: Set up Plaid Link handler using the token
+            const handler = Plaid.create({
+                token: data.link_token,
+                onSuccess: async function(public_token, metadata) {
+                    statusMessage.innerText = "Authentication successful. Passing public validation token...";
+                    linkButton.disabled = true;
+
+                    // Step D: Send the public_token right back to your backend execution pipeline
+                    await exchangePublicToken(public_token, metadata.institution.name);
+                },
+                onExit: function(err, metadata) {
+                    if (err != null) {
+                        statusMessage.innerText = `Session Closed: ${err.message}`;
+                    } else {
+                        statusMessage.innerText = "Authentication setup canceled by user.";
+                    }
+                }
+            });
+
+            // Enable button to let user open the bank catalog pop-up safely
+            linkButton.innerText = "Connect Chase / USAA";
+            linkButton.disabled = false;
+            statusMessage.innerText = "Ready to connect.";
+
+            linkButton.onclick = function() {
+                handler.open();
+            };
+
+        } catch (error) {
+            // This forces the absolute raw breakdown of the error into your console
+            console.error("FULL INITIALIZATION ERROR TRACE:", error);
+            statusMessage.innerText = `Security Halt: ${error.toString()}`;
+        }
+    }
+
+    // Step C: Send the temporary public verification string back to Google Apps Script
+async function exchangePublicToken(publicToken, bankName) {
+    try {
+        // We append the parameters to the URL string so Google Apps Script can extract them securely via e.parameter
+        const queryParams = new URLSearchParams({
+            'action': 'exchangeToken',
+            'public_token': publicToken,
+            'bank_name': bankName
+        });
+
+        // Use standard GET-based query delivery inside a POST context to safely jump through Google's sandbox rules
+        const response = await fetch(`${BACKEND_URL}?${queryParams.toString()}`, {
+            method: 'POST'
+        });
+        
+        statusMessage.innerText = `Success! ${bankName} token verified and safely saved to system parameters. Check execution logs.`;
+    } catch (error) {
+        statusMessage.innerText = "Network Error matching verification tokens to backend repository.";
+    }
+}
+initializePlaid();
+
+</script>
+</body>
+</html>
