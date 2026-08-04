@@ -17,7 +17,7 @@ const allowedCategories = [
  * Workflow Strategy:
  * 1. Pulls Delta updates from Plaid.
  * 2. Appends to Raw 'Transactions' history log immediately.
- * 3. Batches to 'General Journal' using Rate-Safe Groq AI processing.
+ * 3. Batches to 'General Journal' using Rate-Safe Groq AI processing with targeted row calculations.
  */
 function syncTransactions() {
   const creds = getApiCredentials();
@@ -33,22 +33,31 @@ function syncTransactions() {
     return;
   }
   
+  // Map bank accounts and ensure property key fallbacks
   const bankAccounts = [
-    { name: "Chase Bank", token: creds.chaseToken, propertyKey: "CURSOR_CHASE" },
-    { name: "USAA Bank", token: creds.usaaToken, propertyKey: "CURSOR_USAA" }
+    { 
+      name: "Chase Bank", 
+      token: creds.chaseToken || PropertiesService.getScriptProperties().getProperty("CHASE_ACCESS_TOKEN"), 
+      propertyKey: "CURSOR_CHASE" 
+    },
+    { 
+      name: "USAA Bank", 
+      token: creds.usaaToken || PropertiesService.getScriptProperties().getProperty("USAA_ACCESS_TOKEN"), 
+      propertyKey: "CURSOR_USAA" 
+    }
   ];
   
+  // TESTING FLAG: Force cursor to null so fresh testing data pulls every time
+  const IS_TEST_MODE = true; 
+
   bankAccounts.forEach(account => {
     if (!account.token) {
-      console.log("Skipping " + account.name + ". No access token found.");
+      console.warn(`Skipping ${account.name}: No access token found in Script Properties.`);
       return;
     }
     
     const props = PropertiesService.getScriptProperties();
-    const lastCursor = props.getProperty(account.propertyKey) || null;
-    
-    console.log(`Fetching transactions for: ${account.name}`);
-    console.log(`Using cursor checkpoint: ${lastCursor}`);
+    const lastCursor = IS_TEST_MODE ? null : props.getProperty(account.propertyKey);
     
     const payloadData = {
       "client_id": creds.clientId,
@@ -66,67 +75,99 @@ function syncTransactions() {
     };
     
     try {
+      console.log(`Plaid Sync Request sent for: ${account.name}...`);
       const response = UrlFetchApp.fetch(plaidUrl, options);
-      const data = JSON.parse(response.getContentText());
       
       if (response.getResponseCode() !== 200) {
-        console.error(`Plaid API Error for ${account.name}: ${response.getContentText()}`);
+        console.error(`Plaid API Error (${account.name}): Status ${response.getResponseCode()} - ${response.getContentText()}`);
         return;
       }
       
+      const data = JSON.parse(response.getContentText());
       const addedTransactions = data.added || [];
-      console.log(`Found ${addedTransactions.length} new transactions for ${account.name}`);
+      console.log(`Fetched ${addedTransactions.length} transactions from ${account.name}.`);
       
-      // Process each dynamic transaction sequentially
-      addedTransactions.forEach(tx => {
+      if (addedTransactions.length === 0) return;
+
+      // -------------------------------------------------------------
+      // PHASE 1: Instant 1-to-1 Batch Write to "Transactions" Tab
+      // -------------------------------------------------------------
+      const rawRows = addedTransactions.map(tx => [
+        account.name,
+        tx.date,
+        tx.name,
+        tx.amount,
+        tx.transaction_id
+      ]);
+
+      // Bulk append all raw rows instantly in one API call
+      rawLogSheet.getRange(
+        rawLogSheet.getLastRow() + 1, 
+        1, 
+        rawRows.length, 
+        rawRows[0].length
+      ).setValues(rawRows);
+
+      console.log(`✅ Success: ${rawRows.length} raw rows pasted directly to 'Transactions' tab.`);
+
+      // -------------------------------------------------------------
+      // PHASE 2: Groq Classification + Targeted Double-Entry Write
+      // -------------------------------------------------------------
+      console.log(`🚀 Starting Groq AI processing for ${addedTransactions.length} items...`);
+
+      addedTransactions.forEach((tx, index) => {
         const txId = tx.transaction_id;
         const date = tx.date;
-        const merchantName = tx.name;
-        const rawAmount = tx.amount; // In Plaid notation: Positive = Expense, Negative = Inflow
-        
-        // Strategy Step 1: Append immediate Raw Log to Transactions Tab
+        const merchantName = cleanMerchantName(tx.name);
+        const rawAmount = tx.amount; // Positive = Outflow, Negative = Inflow
+        const absAmount = Math.abs(rawAmount);
 
-        rawLogSheet.appendRow([account.name,date,merchantName,rawAmount,txId]);
-        // Strategy Step 2: Query Groq AI with safe backoff delays to classify matching account
-        console.log(`Processing with Groq: "${merchantName}" | Amount: $${rawAmount}`);
+        console.log(`[${index + 1}/${addedTransactions.length}] Processing "${merchantName}" ($${rawAmount})...`);
+
+        // Classify via Groq API
         const aiOutputObj = classifyWithGroqSafe(merchantName, rawAmount, creds.groqApiKey);
         const chosenCategory = aiOutputObj.category;
+
+        console.log(`   └─ Classified as: "${chosenCategory}". Writing Double-Entry to General Journal...`);
+
+        // Calculate true last row based on Column A to prevent appending after 1,000 blank rows
+        const trueLastRow = journalSheet.getRange("A" + journalSheet.getMaxRows()).getNextDataCell(SpreadsheetApp.Direction.UP).getRow();
+        const nextRow = Math.max(trueLastRow + 1, 2);
+
+        // Build double-entry rows
+        let doubleEntryRows = [];
+        if (rawAmount > 0) {
+          // Outflow / Expense: Debit Expense Account, Credit Bank Checking
+          doubleEntryRows = [
+            [txId, date, merchantName, chosenCategory, absAmount, "", account.name],
+            [txId, date, "   " + account.name + " Checking Account Balance", "Asset:Bank_Checking", "", absAmount, account.name]
+          ];
+        } else {
+          // Inflow / Income: Debit Bank Checking, Credit Revenue Account
+          doubleEntryRows = [
+            [txId, date, merchantName, "Asset:Bank_Checking", absAmount, "", account.name],
+            [txId, date, "   " + account.name + " Checking Account Balance", chosenCategory, "", absAmount, account.name]
+          ];
+        }
+
+        // Paste directly to target range right below existing populated rows
+        journalSheet.getRange(nextRow, 1, 2, 7).setValues(doubleEntryRows);
+
+        console.log(`   └─ Row appends complete at Row ${nextRow}. Sleeping 2.5s for rate-limiting...`);
         
-        // Strategy Step 3: Split execution into Balancing Double Entry Journal Rows
-        // Row A: The Debit Row
-        journalSheet.appendRow([
-            txId,
-            date,
-            merchantName,
-            chosenCategory,
-            rawAmount, // Debit
-            "",     // Blank Credit
-            account.name
-        ])
-        
-        // Row B: The Balancing Offset Credit Row (Indented for standard format ledger readability)
-        journalSheet.appendRow([
-          txId,
-          date,
-          "   " + account.name + " Checking Account Balance", 
-          "Asset:Bank_Checking",
-          "",         // Blank Debit
-          rawAmount,   // Credit
-          account.name
-        ]);
-        
-        // Rate Limit Shield: Forces execution pause between entries to clear token allocation windows
-        Utilities.sleep(2500); 
+        // Rate-limit pause for Groq calls
+        Utilities.sleep(2500);
       });
-      
-      // Lock down the sync cursor position after an entry set finishes cleanly
-      if (data.next_cursor) {
+
+      console.log(`🎉 Finished processing all transactions for ${account.name}.`);
+
+      // Cursor Handling
+      if (data.next_cursor && !IS_TEST_MODE) {
         props.setProperty(account.propertyKey, data.next_cursor);
-        console.log(`Successfully locked new sync cursor checkpoint for ${account.name}: ${data.next_cursor}`);
       }
-      
+
     } catch (err) {
-      console.error(`Fatal runtime execution break during account iteration: ${err.message}`);
+      console.error(`Runtime error for ${account.name}: ${err.message}`);
     }
   });
 }
@@ -179,19 +220,22 @@ function classifyWithGroqSafe(merchant, amount, apiKey) {
         console.warn(`Rate limit triggered (429). Retrying attempt ${attempts + 1} after backoff sleep of ${delayTime}ms...`);
         Utilities.sleep(delayTime);
         attempts++;
-        delayTime *= 2; // Expand the gap window dynamically
+        delayTime *= 2; // Expand gap window dynamically
         continue;
       }
       
       if (code !== 200) {
-        console.error(`Non-429 error received from Groq instance: Status ${code}. Dropping to pending fallback status.`);
-        return { category: "Expense:Uncategorized_Pending" };
+        console.error(`Non-429 error received from Groq instance: Status ${code}. Retrying in ${delayTime}ms...`);
+        Utilities.sleep(delayTime);
+        attempts++;
+        delayTime *= 2;
+        continue;
       }
       
       const jsonResponse = JSON.parse(rawText);
       const parsedContent = JSON.parse(jsonResponse.choices[0].message.content);
       
-      // Ensure the generated value actually matches our permitted categories list
+      // Ensure generated value matches permitted categories list
       if (allowedCategories.indexOf(parsedContent.category) !== -1) {
         return parsedContent;
       } else {
@@ -201,7 +245,9 @@ function classifyWithGroqSafe(merchant, amount, apiKey) {
       
     } catch (error) {
       console.error(`Internal exception handled inside Groq runtime loop wrapper: ${error.toString()}`);
-      return { category: "Expense:Uncategorized_Pending" };
+      attempts++;
+      Utilities.sleep(delayTime);
+      delayTime *= 2;
     }
   }
   
@@ -212,9 +258,14 @@ function classifyWithGroqSafe(merchant, amount, apiKey) {
 // ==========================================
 // WEBHOOK / ROUTING GATEWAYS
 // ==========================================
-function doGet(e) {
-  var action = e.parameter.action;
 
+/**
+ * Handles incoming HTTP GET requests (e.g. creating link tokens for Plaid)
+ */
+function doGet(e) {
+  var action = e && e.parameter ? e.parameter.action : null;
+
+  // API Call: Plaid Link Token Generator
   if (action === "getLinkToken") {
     try {
       var creds = getApiCredentials();
@@ -234,8 +285,7 @@ function doGet(e) {
         "muteHttpExceptions": true
       };
 
-      // FIX 3: Removed copy-paste link markdown syntax error
-      var url = "[https://sandbox.plaid.com/link/token/create](https://sandbox.plaid.com/link/token/create)";
+      var url = "https://sandbox.plaid.com/link/token/create";
       var response = UrlFetchApp.fetch(url, options);
       return ContentService.createTextOutput(response.getContentText()).setMimeType(ContentService.MimeType.JSON);
 
@@ -243,10 +293,18 @@ function doGet(e) {
       return ContentService.createTextOutput(JSON.stringify({ "error": err.toString() })).setMimeType(ContentService.MimeType.JSON);
     }
   }
+
+  // DEFAULT FALLBACK: Render HTML front-end interface
+  return HtmlService.createHtmlOutputFromFile('index')
+    .setTitle('Plaid Link Gateway')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
 
+/**
+ * Handles incoming HTTP POST requests (e.g. exchanging public tokens for access tokens)
+ */
 function doPost(e) {
-  var action = e.parameter.action;
+  var action = e ? e.parameter.action : null;
 
   if (action === "exchangeToken") {
     var publicToken = e.parameter.public_token;
@@ -267,8 +325,7 @@ function doPost(e) {
         "muteHttpExceptions": true
       };
 
-      // FIX 4: Removed copy-paste link markdown syntax error
-      var url = "[https://sandbox.plaid.com/item/public_token/exchange](https://sandbox.plaid.com/item/public_token/exchange)";
+      var url = "https://sandbox.plaid.com/item/public_token/exchange";
       var response = UrlFetchApp.fetch(url, options);
       var responseData = JSON.parse(response.getContentText());
 
@@ -290,4 +347,16 @@ function doPost(e) {
       console.error("Critical Token Exchange Failure: " + err.toString());
     }
   }
+}
+/**
+ * Sanitizes merchant names by stripping special characters, symbols,
+ * and extra spaces, returning clean capitalized words.
+ */
+function cleanMerchantName(rawName) {
+  if (!rawName) return "Uncategorized Merchant";
+  
+  return rawName
+    .replace(/[^a-zA-Z0-9\s]/g, '') // Remove special characters (*, #, -, etc.)
+    .replace(/\s+/g, ' ')           // Collapse multiple spaces into a single space
+    .trim();                        // Trim leading/trailing white space
 }
