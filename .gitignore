@@ -1,7 +1,6 @@
 # Ignore sensitive credential files
 config.json
 .env
-creds.js
 
 # Ignore clasp system config files that store your Google login session
 .clasp.json

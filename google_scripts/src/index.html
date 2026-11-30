@@ -1,5 +1,3 @@
-//INDEX.HTML
-<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -53,15 +51,27 @@
     const linkButton = document.getElementById('link-button');
     const statusMessage = document.getElementById('status-message');
 
-    // NOTE: Replace this URL with your deployed web application endpoint
-    const BACKEND_URL = "https://script.google.com/macros/s/AKfycbxVT7egt4EetWk4f3bxGme8lUrpk0DtdRPi-fJvvYk9VLNTPOK9aabjJ04_JgmxJGII/exec"; 
+    // Web App Execution Endpoint
+    const BACKEND_URL = "https://script.google.com/macros/s/AKfycbwEH9c2t5dXLgd2ac_0ejdhTlkfm51VQ8JAfhF77NCfrTHFgFxTFgLtu7rwSJJPrO0c/exec"; 
+    
+    // Handshake Key: Must match WEB_APP_SECRET set in Script Properties
+    const API_KEY = "<?= apiKey ?>";
 
-    // Step A: Immediately fetch the short-lived link_token from your script backend
+    // Step A: Fetch short-lived link_token passing secret authentication key
     async function initializePlaid() {
         try {
-            const response = await fetch(`${BACKEND_URL}?action=getLinkToken`);
+            const queryParams = new URLSearchParams({
+                'action': 'getLinkToken',
+                'key': API_KEY
+            });
+
+            const response = await fetch(`${BACKEND_URL}?${queryParams.toString()}`);
             const data = await response.json();
             
+            if (data.error) {
+                throw new Error(data.error);
+            }
+
             if (!data.link_token) {
                 throw new Error("Failed to retrieve a secure token from server configuration.");
             }
@@ -73,7 +83,7 @@
                     statusMessage.innerText = "Authentication successful. Passing public validation token...";
                     linkButton.disabled = true;
 
-                    // Step D: Send the public_token right back to your backend execution pipeline
+                    // Step D: Send public_token back with authentication key
                     await exchangePublicToken(public_token, metadata.institution.name);
                 },
                 onExit: function(err, metadata) {
@@ -85,7 +95,7 @@
                 }
             });
 
-            // Enable button to let user open the bank catalog pop-up safely
+            // Enable button to open bank catalog modal safely
             linkButton.innerText = "Connect Chase / USAA";
             linkButton.disabled = false;
             statusMessage.innerText = "Ready to connect.";
@@ -95,34 +105,37 @@
             };
 
         } catch (error) {
-            // This forces the absolute raw breakdown of the error into your console
             console.error("FULL INITIALIZATION ERROR TRACE:", error);
-            statusMessage.innerText = `Security Halt: ${error.toString()}`;
+            statusMessage.innerText = `Security Halt: ${error.message}`;
         }
     }
 
-    // Step C: Send the temporary public verification string back to Google Apps Script
-async function exchangePublicToken(publicToken, bankName) {
-    try {
-        // We append the parameters to the URL string so Google Apps Script can extract them securely via e.parameter
-        const queryParams = new URLSearchParams({
-            'action': 'exchangeToken',
-            'public_token': publicToken,
-            'bank_name': bankName
-        });
+    // Step C: Send public verification string back to Google Apps Script
+    async function exchangePublicToken(publicToken, bankName) {
+        try {
+            const queryParams = new URLSearchParams({
+                'action': 'exchangeToken',
+                'key': API_KEY,
+                'public_token': publicToken,
+                'bank_name': bankName
+            });
 
-        // Use standard GET-based query delivery inside a POST context to safely jump through Google's sandbox rules
-        const response = await fetch(`${BACKEND_URL}?${queryParams.toString()}`, {
-            method: 'POST'
-        });
-        
-        statusMessage.innerText = `Success! ${bankName} token verified and safely saved to system parameters. Check execution logs.`;
-    } catch (error) {
-        statusMessage.innerText = "Network Error matching verification tokens to backend repository.";
+            const response = await fetch(`${BACKEND_URL}?${queryParams.toString()}`, {
+                method: 'POST'
+            });
+            const data = await response.json();
+
+            if (data.error) {
+                throw new Error(data.error);
+            }
+            
+            statusMessage.innerText = `Success! ${bankName} token verified and safely saved to system parameters. Check execution logs.`;
+        } catch (error) {
+            statusMessage.innerText = `Network Error: ${error.message}`;
+        }
     }
-}
-initializePlaid();
 
+    initializePlaid();
 </script>
 </body>
 </html>
