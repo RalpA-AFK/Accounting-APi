@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Personal Ledger & Predictive Budget</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans antialiased">
+
+    <!-- Top Navigation Bar -->
+    <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur sticky top-0 z-30">
+        <div class="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
+            <div class="flex items-center gap-3">
+                <div class="h-3 w-3 rounded-full bg-emerald-500 animate-pulse" id="health-dot" title="System Healthy"></div>
+                <h1 class="text-lg font-bold tracking-tight text-white">Ledger<span class="text-sky-400">OS</span></h1>
+                <span class="hidden sm:inline-block text-xs px-2 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">Self-Hosted</span>
+            </div>
+
+            <!-- Tab Switcher -->
+            <nav class="flex bg-slate-950 p-1 rounded-lg border border-slate-800">
+                <button type="button" id="nav-dashboard" onclick="switchTab('dashboard')" class="px-4 py-1.5 text-sm font-medium rounded-md bg-sky-500/10 text-sky-400 border border-sky-500/20 transition">
+                    Budget & Ledger
+                </button>
+                <button type="button" id="nav-expenses" onclick="switchTab('expenses')" class="px-4 py-1.5 text-sm font-medium rounded-md text-slate-400 hover:text-slate-200 transition">
+                    Expected Expenses
+                </button>
+            </nav>
+
+            <!-- Action Controls -->
+            <div class="flex items-center gap-2">
+                <button type="button" onclick="openPlaidLink()" class="px-3 py-1.5 text-xs font-medium rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">
+                    + Link Bank
+                </button>
+                <button type="button" id="btn-sync" onclick="triggerManualSync()" class="px-3 py-1.5 text-xs font-medium rounded-md bg-sky-600 hover:bg-sky-500 text-white transition flex items-center gap-1.5">
+                    <span id="sync-icon">↻</span> Sync Now
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- Conditional Warning Banner -->
+    <div id="alert-banner" class="hidden bg-red-950/80 border-b border-red-800 text-red-200 px-4 py-3">
+        <div class="max-w-6xl mx-auto flex items-center justify-between text-sm">
+            <div class="flex items-center gap-2">
+                <span class="font-bold uppercase tracking-wider text-xs bg-red-600 text-white px-2 py-0.5 rounded">Action Required</span>
+                <span id="alert-message">Bank connection requires re-authentication.</span>
+            </div>
+            <button type="button" onclick="openPlaidLink()" class="underline font-semibold hover:text-white">Reconnect Now &rarr;</button>
+        </div>
+    </div>
+
+    <main class="max-w-6xl mx-auto px-4 sm:px-6 py-8">
+
+        <!-- ========================================================= -->
+        <!-- TAB 1: BUDGET OVERVIEW & CLASSIFIED LEDGER                -->
+        <!-- ========================================================= -->
+        <section id="tab-dashboard" class="space-y-6">
+            
+            <!-- Hero KPI Row -->
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <!-- Card 1: Safe-to-Spend Range -->
+                <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg relative overflow-hidden">
+                    <div class="flex justify-between items-start">
+                        <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Safe-to-Spend Range</span>
+                        <span id="badge-status" class="text-xs font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                            NORMAL_CYCLE
+                        </span>
+                    </div>
+                    <div class="mt-3 flex items-baseline gap-2">
+                        <span id="kpi-free-lower" class="text-2xl sm:text-3xl font-extrabold text-white">$0.00</span>
+                        <span class="text-slate-500 font-medium">to</span>
+                        <span id="kpi-free-upper" class="text-2xl sm:text-3xl font-extrabold text-sky-400">$0.00</span>
+                    </div>
+                    <p class="mt-2 text-xs text-slate-400">Discretionary allowance after bills, baseline & 10–20% savings.</p>
+                </div>
+
+                <!-- Card 2: Hard Limiter Floor -->
+                <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
+                    <div class="flex justify-between items-start">
+                        <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Hard Limiter Floor</span>
+                        <span id="badge-interval" class="text-xs font-medium px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                            Weekly Cycle
+                        </span>
+                    </div>
+                    <div class="mt-3">
+                        <span id="kpi-hard-floor" class="text-2xl sm:text-3xl font-extrabold text-amber-400">$0.00</span>
+                    </div>
+                    <p id="kpi-cycle-note" class="mt-2 text-xs text-slate-400">Worst-case buffer assuming all variable expenses hit ceiling.</p>
+                </div>
+
+                <!-- Card 3: Active Cycle Income & Savings -->
+                <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
+                    <div class="flex justify-between items-start">
+                        <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Cycle Income & Reserve</span>
+                        <span id="badge-offcycle" class="text-xs font-medium px-2 py-0.5 rounded bg-slate-800 text-slate-300">
+                            On-Cycle
+                        </span>
+                    </div>
+                    <div class="mt-3">
+                        <span id="kpi-income" class="text-2xl sm:text-3xl font-extrabold text-emerald-400">$0.00</span>
+                    </div>
+                    <p class="mt-2 text-xs text-slate-400">
+                        Savings Target (10–20%): <span id="kpi-savings-range" class="text-slate-200 font-medium">$0.00 – $0.00</span>
+                    </p>
+                </div>
+            </div>
+
+            <!-- Obligations Summary Bar -->
+            <div class="bg-slate-900/60 border border-slate-800 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-3 gap-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-800">
+                <div class="pt-2 sm:pt-0 sm:px-4 first:pl-0">
+                    <span class="text-xs text-slate-400 block">Fixed Bills Allocation</span>
+                    <span id="summary-fixed" class="text-lg font-bold text-slate-100">$0.00</span>
+                </div>
+                <div class="pt-2 sm:pt-0 sm:px-4">
+                    <span class="text-xs text-slate-400 block">Variable Baseline Estimate</span>
+                    <span id="summary-var-base" class="text-lg font-bold text-slate-100">$0.00</span>
+                </div>
+                <div class="pt-2 sm:pt-0 sm:px-4">
+                    <span class="text-xs text-slate-400 block">Variable Worst-Case Ceiling</span>
+                    <span id="summary-var-ceil" class="text-lg font-bold text-amber-400">$0.00</span>
+                </div>
+            </div>
+
+            <!-- Classified Transaction Feed -->
+            <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-lg">
+                <div class="p-4 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                        <h2 class="text-base font-bold text-white">Posted Transactions</h2>
+                        <p class="text-xs text-slate-400">Classified automatically via local LLM & cached rules. Click a category to override.</p>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <input type="text" id="filter-search" oninput="renderTransactionsTable()" placeholder="Search merchant..." class="bg-slate-950 border border-slate-700 rounded-md px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-sky-500">
+                        <select id="filter-account" onchange="renderTransactionsTable()" class="bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-sky-500">
+                            <option value="ALL">All Banks</option>
+                        </select>
+                        <select id="filter-category" onchange="renderTransactionsTable()" class="bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-sky-500">
+                            <option value="ALL">All Categories</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left border-collapse">
+                        <thead>
+                            <tr class="border-b border-slate-800 bg-slate-950/50 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                                <th class="py-3 px-4">Date</th>
+                                <th class="py-3 px-4">Merchant</th>
+                                <th class="py-3 px-4">Account</th>
+                                <th class="py-3 px-4">Classification</th>
+                                <th class="py-3 px-4 text-right">Amount</th>
+                            </tr>
+                        </thead>
+                        <tbody id="transactions-tbody" class="divide-y divide-slate-800/60 text-sm">
+                            <!-- Populated dynamically by app.js -->
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <!-- ========================================================= -->
+        <!-- TAB 2: EXPECTED EXPENSES MANAGER                          -->
+        <!-- ========================================================= -->
+        <section id="tab-expenses" class="hidden space-y-6">
+            
+            <!-- Quick-Add Expense Form -->
+            <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
+                <h2 class="text-base font-bold text-white mb-1">Add Recurring Obligation</h2>
+                <p class="text-xs text-slate-400 mb-4">Define fixed bills and variable baselines used by the predictive budget engine.</p>
+
+                <form id="expense-form" onsubmit="handleAddExpense(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+                    <div>
+                        <label class="block text-xs font-medium text-slate-400 mb-1">Item Name</label>
+                        <input type="text" id="exp-name" required placeholder="e.g. Car Insurance" class="w-full bg-slate-950 border border-slate-700 rounded-md px-3 py-2 text-sm text-white focus:outline-none focus:border-sky-500">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-slate-400 mb-1">Category</label>
+                        <select id="exp-category" required class="w-full bg-slate-950 border border-slate-700 rounded-md px-3 py-2 text-sm text-white focus:outline-none focus:border-sky-500">
+                            <!-- Populated by app.js -->
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-slate-400 mb-1">Frequency</label>
+                        <select id="exp-frequency" required class="w-full bg-slate-950 border border-slate-700 rounded-md px-3 py-2 text-sm text-white focus:outline-none focus:border-sky-500">
+                            <option value="WEEKLY">Weekly</option>
+                            <option value="MONTHLY" selected>Monthly</option>
+                            <option value="YEARLY">Yearly</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-slate-400 mb-1">Expected Cost ($)</label>
+                        <input type="number" step="0.01" min="0" id="exp-amount" required placeholder="0.00" class="w-full bg-slate-950 border border-slate-700 rounded-md px-3 py-2 text-sm text-white focus:outline-none focus:border-sky-500">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-slate-400 mb-1">Worst-Case Ceiling ($)</label>
+                        <input type="number" step="0.01" min="0" id="exp-ceiling" disabled placeholder="Same as Expected" class="w-full bg-slate-950 border border-slate-700 rounded-md px-3 py-2 text-sm text-white disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:border-sky-500">
+                    </div>
+                    <div class="flex items-center justify-between gap-3">
+                        <label class="flex items-center gap-2 cursor-pointer select-none py-2">
+                            <input type="checkbox" id="exp-fixed" checked onchange="toggleCeilingInput()" class="w-4 h-4 rounded bg-slate-950 border-slate-700 text-sky-500 focus:ring-0">
+                            <span class="text-xs font-medium text-slate-300">Fixed Bill</span>
+                        </label>
+                        <button type="submit" class="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white text-sm font-semibold rounded-md transition">
+                            Add
+                        </button>
+                    </div>
+                </form>
+            </div>
+
+            <!-- Grouped Expense Tables (Weekly, Monthly, Yearly) -->
+            <div class="space-y-6" id="expenses-groups-container">
+                <!-- Rendered dynamically into Weekly, Monthly, and Yearly cards by app.js -->
+            </div>
+        </section>
+
+    </main>
+
+    <script src="app.js"></script>
+</body>
+</html>
